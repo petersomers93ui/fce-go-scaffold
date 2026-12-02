@@ -1,0 +1,54 @@
+name: FCC official baseline
+on:
+  push:
+    branches: [research/weather-evidence-adapter]
+    paths: ['.github/workflows/fcc-baseline.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fcc-baseline
+  cancel-in-progress: false
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GOTOOLCHAIN: go1.27.4
+      GOBIN: /home/runner/.local/bin
+    steps:
+      - name: Fetch exact official scaffold
+        run: |
+          git clone https://github.com/flare-foundation/fce-go-scaffold.git scaffold
+          git -C scaffold checkout --detach 8f3ac6c7e93039f3867a58cc2fe06ee72a97aa8a
+          git -C scaffold rev-parse HEAD
+          cat scaffold/fce-version
+      - name: Establish Go and Foundry toolchain
+        run: |
+          go version
+          gcc --version
+          make --version
+          docker version
+          docker buildx version
+          mkdir -p "$GOBIN"
+          curl -fsSLo /tmp/foundry.tar.gz https://github.com/foundry-rs/foundry/releases/download/v1.7.1/foundry_v1.7.1_linux_amd64.tar.gz
+          echo 'cf7e688ed0c4c48adffca788b496076e31060b67ac5afe1e43dbb5499c20c88b  /tmp/foundry.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/foundry.tar.gz -C "$GOBIN" forge
+          "$GOBIN/forge" --version
+          echo "$GOBIN" >> "$GITHUB_PATH"
+      - name: Build pinned official FCC development CLI
+        run: |
+          git clone https://github.com/flare-foundation/fce-tooling.git tooling
+          git -C tooling checkout --detach 04cda3ae51e49ef13efd96560bd9682d8a8e15c8
+          git -C tooling rev-parse HEAD
+          cd tooling
+          go install ./cmd/fce
+          fce version
+      - name: Official scaffold lint and tests
+        working-directory: scaffold
+        run: make lint test
+      - name: Official template conformance
+        working-directory: scaffold
+        run: fce conformance ./template
+      - name: External API conformance
+        working-directory: scaffold
+        run: fce conformance ./examples/external-api
