@@ -1,0 +1,105 @@
+name: FCC shutdown diagnosis
+on:
+  push:
+    branches: [research/weather-evidence-adapter]
+    paths: ['.github/workflows/fcc-shutdown-diagnosis.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fcc-baseline
+  cancel-in-progress: false
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GOTOOLCHAIN: go1.27.4
+      GOBIN: /home/runner/.local/bin
+    steps:
+      - name: Fetch exact official scaffold
+        run: |
+          git clone https://github.com/flare-foundation/fce-go-scaffold.git scaffold
+          git -C scaffold checkout --detach 8f3ac6c7e93039f3867a58cc2fe06ee72a97aa8a
+          git -C scaffold rev-parse HEAD
+          cat scaffold/fce-version
+      - name: Establish Go and Foundry toolchain
+        run: |
+          go version
+          gcc --version
+          make --version
+          docker version
+          docker buildx version
+          mkdir -p "$GOBIN"
+          curl -fsSLo /tmp/foundry.tar.gz https://github.com/foundry-rs/foundry/releases/download/v1.7.1/foundry_v1.7.1_linux_amd64.tar.gz
+          echo 'cf7e688ed0c4c48adffca788b496076e31060b67ac5afe1e43dbb5499c20c88b  /tmp/foundry.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/foundry.tar.gz -C "$GOBIN" forge
+          "$GOBIN/forge" --version
+          echo "$GOBIN" >> "$GITHUB_PATH"
+      - name: Build pinned official FCC development CLI
+        run: |
+          git clone https://github.com/flare-foundation/fce-tooling.git tooling
+          # Official untagged dependency-bump commit; identical source tree to v0.0.2.
+          git -C tooling checkout --detach 338ad9dda4794a4dc754451abda43c5384de2a69
+          test "$(git -C tooling rev-parse HEAD^{tree})" = 8d7fcd27710945139f5ec2d709ff0c7513ba2406
+          test -z "$(git -C tooling tag --points-at HEAD)"
+          test -z "$(git -C tooling status --porcelain)"
+          git -C tooling rev-parse HEAD
+          cd tooling
+          go install ./cmd/fce
+          fce version
+      - name: Reproduce strict conformance without overrides
+        working-directory: scaffold
+        run: |
+          failures=0
+          for i in $(seq 1 10); do
+            echo "::group::Strict conformance attempt $i"
+            if fce conformance ./examples/external-api; then
+              echo "attempt $i passed"
+            else
+              failures=$((failures+1))
+              echo "attempt $i failed"
+            fi
+            echo "::endgroup::"
+          done
+          echo "Failures: $failures of 10"
+          test "$failures" -eq 0
+      - name: Probe shutdown with incomplete HTTP header
+        if: always()
+        working-directory: scaffold
+        run: |
+          go build -o /tmp/fcc-ext ./examples/external-api/cmd/extension
+          python3 - <<'PY'
+          import os, socket, subprocess, time, signal, urllib.request
+          failures = 0
+          for mode in ("idle", "connect-close", "incomplete-header"):
+              for i in range(3):
+                  with socket.socket() as reserve:
+                      reserve.bind(("127.0.0.1",0))
+                      port=reserve.getsockname()[1]
+                  p=subprocess.Popen(["/tmp/fcc-ext"],env=dict(os.environ,EXTENSION_PORT=str(port),SIGN_PORT="1"))
+                  conn=None
+                  try:
+                      for attempt in range(100):
+                          try:
+                              with urllib.request.urlopen(f"http://127.0.0.1:{port}/state",timeout=0.2) as r: r.read()
+                              break
+                          except OSError: time.sleep(.05)
+                      else: raise RuntimeError("startup failed")
+                      if mode != "idle":
+                          conn=socket.create_connection(("127.0.0.1",port),timeout=1)
+                          if mode=="connect-close": conn.close(); conn=None
+                          else: conn.sendall(b"GET /state HTTP/1.1\r\n")
+                      start=time.monotonic()
+                      p.send_signal(signal.SIGTERM)
+                      try:
+                          rc=p.wait(timeout=5)
+                          print(mode,i,round(time.monotonic()-start,3),"exit",rc,flush=True)
+                          failures += int(rc!=0)
+                      except subprocess.TimeoutExpired:
+                          print(mode,i,"exceeded 5 seconds",flush=True)
+                          failures+=1
+                  finally:
+                      if conn: conn.close()
+                      if p.poll() is None: p.kill(); p.wait()
+          raise SystemExit(bool(failures))
+          PY
