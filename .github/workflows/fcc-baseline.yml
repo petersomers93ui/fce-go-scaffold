@@ -38,7 +38,11 @@ jobs:
       - name: Build pinned official FCC development CLI
         run: |
           git clone https://github.com/flare-foundation/fce-tooling.git tooling
-          git -C tooling checkout --detach 04cda3ae51e49ef13efd96560bd9682d8a8e15c8
+          # Official untagged dependency-bump commit; identical source tree to v0.0.2.
+          git -C tooling checkout --detach 338ad9dda4794a4dc754451abda43c5384de2a69
+          test "$(git -C tooling rev-parse HEAD^{tree})" = 8d7fcd27710945139f5ec2d709ff0c7513ba2406
+          test -z "$(git -C tooling tag --points-at HEAD)"
+          test -z "$(git -C tooling status --porcelain)"
           git -C tooling rev-parse HEAD
           cd tooling
           go install ./cmd/fce
