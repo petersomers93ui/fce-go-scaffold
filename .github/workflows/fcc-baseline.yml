@@ -56,3 +56,27 @@ jobs:
       - name: External API conformance
         working-directory: scaffold
         run: fce conformance ./examples/external-api
+      - name: External API reproducibility
+        working-directory: scaffold
+        run: fce repro ./examples/external-api
+      - name: External API image verification
+        working-directory: scaffold
+        run: fce image-check ./examples/external-api
+      - name: Read-only Coston2 RPC connectivity
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request
+          url = "https://coston2-api.flare.network/ext/C/rpc"
+          def rpc(method):
+              req = urllib.request.Request(url, data=json.dumps({"jsonrpc":"2.0","id":1,"method":method,"params":[]}).encode(), headers={"Content-Type":"application/json"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  result = json.load(response)
+              if "error" in result:
+                  raise RuntimeError(result["error"])
+              return result["result"]
+          chain = int(rpc("eth_chainId"),16)
+          assert chain == 114, f"Unexpected chain ID: {chain}"
+          block = int(rpc("eth_blockNumber"),16)
+          assert block > 0
+          print(f"Coston2 chain ID: {chain}; latest block: {block}")
+          PY
